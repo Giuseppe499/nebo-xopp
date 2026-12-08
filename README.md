@@ -1,7 +1,7 @@
 # nebo-xopp
 
 Reader for Kobo/MyScript `.nebo` notebooks and a prototype converter to Xournal++ `.xopp`.
-The format is described in `docs/nebo-format.md`; `docs/journal.md` records the reverse-engineering steps, including the dead ends.
+The format is described in `docs/nebo-format.md`.
 
 ## Running
 

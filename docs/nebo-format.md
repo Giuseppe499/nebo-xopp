@@ -2,7 +2,7 @@
 
 This document describes the `.nebo` files written by Kobo e-readers.
 The format belongs to the MyScript iink SDK and is undocumented.
-Everything below comes from reverse engineering, and `journal.md` records how each point was found.
+Everything below comes from reverse engineering.
 Each statement is marked as **verified** (checked against samples or PDF exports) or **hypothesis** (consistent with the samples but not tested).
 
 Samples: 26 notebooks from a Kobo Libra Colour (device id `monza`, 300 dpi, firmware 4.42.23296 and 4.45.23646, iink 2.0.6), with 93 pages in total.

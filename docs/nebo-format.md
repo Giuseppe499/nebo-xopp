@@ -45,6 +45,12 @@ The samples contain the backgrounds `"None"` (66 pages) and `"Grid2"` (27 pages)
 No export format of the Kobo draws the background: an empty `Grid2` page of notebook B is pure white in the PDF (**verified**), and the user reports the same for the PNG and JPEG exports.
 The `page.bdom` of a `Grid2` page has the same guides as a page without background (`horizontalLineSet` with `dy = 4.064` mm, used by the text recognizer).
 Hence the file stores only the name of the template, and its geometry must be measured on the device (**hypothesis**).
+
+`Grid2` was measured on photos of the screen of a Libra Colour.
+In the most frontal photo the screen aspect ratio is 1.3289, against 1680/1264 = 1.3291, so the perspective error is small.
+The grid has square cells of 40 device pixels (3.387 mm at 300 dpi), with no bolder lines: the photo shows 42 horizontal and 31 vertical lines.
+The horizontal lines lie at about 40k + 2.5 px from the top edge; the offset of the vertical lines could not be measured reliably.
+In Xournal++ the same grid is `<background type="solid" color="#ffffffff" style="graph" config="r1=9.6"/>`, since `r1` is the graph spacing in pt and 40 px at 300 dpi is 9.6 pt (**verified** by rendering with `xournalpp --create-pdf`, which draws lines every 40 px at 300 dpi).
 `rel.json` lists page versions and reference counts of shared objects such as `rectangle/1`, which is referenced by `page.bdom` but not stored in the archive.
 
 ## BDOM: binary XML
@@ -266,7 +272,7 @@ The unit of `-myscript-pen-width` and the exact width model are unknown.
 ## Open questions
 
 1. `"Text Document"` pages: records of the second point format and the converted text in `page.bdom`.
-2. Background `Grid2`: line spacing and color, which no export shows.
+2. Background `Grid2`: line color and the exact offset of the lines; other templates.
 3. Pressure: how the force bytes map to width for fountain pens.
 4. The meaning of the `u16` and of the constant 3145 in stroke records, and of the tag trailer.
 5. The order of overlapping transforms.

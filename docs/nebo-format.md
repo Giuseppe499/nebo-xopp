@@ -159,9 +159,9 @@ The factor 2 is not stored in the file.
 It was fitted against the PDF export of `test_kobo` (`validation/compare_with_pdf.py`): the fit gives 2.0021, and after the fit the median distance from the points to the inked pixels is 0 px for all 16 strokes (**verified**).
 The deltas are rounded multiples of 42.33 units, that is of 84.67 µm = 1/300 inch, the screen pixel pitch.
 
-The force bytes are 0 for felt pens and highlighters.
-For fountain pens and calligraphic nibs in `test_kobo` they start at 61 and then stay between 77 and 81.
-How these bytes map to a pressure value is unknown.
+The force byte is the pen pressure scaled to [0, 1]: `F = f / 255` (**verified**).
+In notebook F the fountain pen and calligraphic strokes are uncompressed records with float `F` between 0.24 and 1.0, and their first values 0.24 and 0.30 equal the bytes 61 and 77 of the compressed records of `test_kobo` divided by 255.
+`F` is 0 for felt pens and highlighters.
 
 **Uncompressed** (`flags = 0`):
 
@@ -263,17 +263,28 @@ Stroke coordinates are in mm from the top-left corner of the page, with `y` poin
 
 ## Rendered widths
 
-The ratio between the width measured in the PDF and `-myscript-pen-width` depends on the brush.
-The measured values for `test_kobo` are written to `validation/results.csv`.
-The ratio is close to 0.8 for felt pens, 0.15 for fountain pens with force values, 0.12 for the quill, 0.5 for the calligraphic brush and between 0.53 and 0.61 for highlighters.
-These are averages over the stroke, so they hide the variation along calligraphic strokes.
+Widths were measured on the PDF exports of `test_kobo` (firmware 4.42) and notebook F (firmware 4.45, a pressure test) with `validation/pressure_widths.py`.
+The local width is the color coverage integrated along the normal to the stroke, and it is reported as a multiple of `-myscript-pen-width`.
+Points within 10 samples of either end are skipped.
+
+1. Felt pen: 0.83 times the pen width, independent of `F` (which is 0) and equal in both files (**verified**).
+2. Fountain pen: proportional to `F`.
+   In notebook F, width / (`F` pen width) is between 0.725 and 0.735 in every `F` interval from 0.3 to 1.0 (**verified**).
+   In `test_kobo`, where `F` is about 0.30, the same ratio is between 0.48 and 0.52.
+3. Highlighter (fountain pen of width 10, `F` = 0): 0.80 times the pen width in notebook F and 0.47 in `test_kobo`.
+4. Calligraphic quill and brush: the width also depends on the stroke direction, so a ratio to `F` is not meaningful.
+
+The factor of fountain pens and highlighters differs between the two files by 1.45 and 1.69 respectively, while felt pens agree.
+Hence the difference is not a scale error of the export.
+The two files differ in firmware (4.42 against 4.45) and in pen speed: the fountain pen strokes of `test_kobo` move about 0.9 mm per sample, those of notebook F about 0.05 mm per sample.
+Within a single stroke the width does not change with speed, but each stroke spans only a narrow range of speeds, so neither cause can be excluded (**open**).
 The unit of `-myscript-pen-width` and the exact width model are unknown.
 
 ## Open questions
 
 1. `"Text Document"` pages: records of the second point format and the converted text in `page.bdom`.
 2. Background `Grid2`: line color and the exact offset of the lines; other templates.
-3. Pressure: how the force bytes map to width for fountain pens.
+3. Width of fountain pens and highlighters: the factor that differs between firmware 4.42 and 4.45 samples (speed or firmware).
 4. The meaning of the `u16` and of the constant 3145 in stroke records, and of the tag trailer.
 5. The order of overlapping transforms.
 6. Notebooks from the Nebo app or from other Kobo models (different `dpi` and `geometry`).

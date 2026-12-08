@@ -1,6 +1,7 @@
 import gzip
 import struct
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -127,6 +128,25 @@ def test_synthetic_bdom():
     assert root.namespaces == [(0, "urn:x")]
     child = root.find("child")
     assert child is not None and child.children == ["hi"]
+
+
+def test_text_document_pages_are_rejected(tmp_path):
+    names = ["", "document", "pages", "page", "id"]
+    index = b"BDOM\x00\x02" + b"".join(s(n) for n in names) + struct.pack("<I", 0xFF)
+    index += b"\x04\x03" + struct.pack("<II", 1, 0xFF) + b"\xff"
+    index += b"\x03" + struct.pack("<II", 2, 0xFF) + b"\xff"
+    index += (
+        b"\x03" + struct.pack("<II", 3, 0xFF) + b"\x00" + struct.pack("<I", 4) + b"\x01" + s("abcdefgh") + b"\xff\xff"
+    )
+    index += b"\xff\xff\xff"
+    path = tmp_path / "text.nebo"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("meta.json", "{}")
+        z.writestr("rel.json", "{}")
+        z.writestr("index.bdom", index)
+        z.writestr("pages/abcdefgh/meta.json", '{"Type": "Text Document"}')
+    with pytest.raises(NotImplementedError, match="Text Document"):
+        nebo.read_nebo(path)
 
 
 @pytest.fixture(scope="module")

@@ -489,10 +489,14 @@ def read_nebo(path: str | Path) -> Notebook:
             if not _PAGE_ID.fullmatch(page_id):
                 raise ValueError(f"unexpected page id {page_id!r}")
             base = f"pages/{page_id}/"
+            page_meta = json.loads(z.read(base + "meta.json"))
+            if page_meta.get("Type") != "Raw Content":
+                # "Text Document" pages (Kobo advanced notebooks) hold converted, reflowable text.
+                raise NotImplementedError(f"page {page_id} has type {page_meta.get('Type')!r}")
             pages.append(
                 Page(
                     id=page_id,
-                    meta=json.loads(z.read(base + "meta.json")),
+                    meta=page_meta,
                     dom=read_bdom(z.read(base + "page.bdom")),
                     ink=read_bink(z.read(base + "ink.bink")),
                 )

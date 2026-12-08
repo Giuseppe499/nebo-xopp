@@ -8,7 +8,7 @@ Each statement is marked as **verified** (checked against samples or PDF exports
 Samples: 26 notebooks from a Kobo Libra Colour (device id `monza`, 300 dpi, firmware 4.42.23296 and 4.45.23646, iink 2.0.6), with 93 pages in total.
 Five of them come with the PDF export of the Kobo: `test_kobo`, notebook A, notebook B, notebook C and notebook D.
 Only `tests/fixtures/test_kobo.nebo` is in the repository, because the others are private notes.
-The reader decodes 25 of the 26 notebooks; notebook E contains records of a second point format that are not decoded yet.
+The reader decodes the 25 notebooks made of `"Raw Content"` pages and rejects notebook E, the only one made of `"Text Document"` pages.
 
 All integers are little-endian.
 `str` means a `u32` byte length followed by UTF-8 bytes, without terminator.
@@ -34,9 +34,17 @@ The page order is the order of the `<page id="...">` elements in `index.bdom`, n
 
 `meta.json` holds `iink-user-metadata.kobo.geometry` (screen size in pixels, 1264 x 1680) and `dpi` (300 x 300).
 The page size in mm is geometry / dpi * 25.4, here 107.019 mm x 142.240 mm (**verified**: it matches the layout in `page.bdom` and the PDF export).
-`pages/<id>/meta.json` holds creation and modification dates and `kobo.backgroundType`.
-The samples contain `"None"` (66 pages) and `"Grid2"` (27 pages).
-The PDF export does not draw the background: an empty `Grid2` page of notebook B is pure white in the PDF (**verified**), so the grid geometry is still unknown.
+`pages/<id>/meta.json` holds creation and modification dates, the page `Type` and `kobo.backgroundType`.
+
+`Type` is `"Raw Content"` for free-hand pages (Kobo basic notebooks) and `"Text Document"` for pages whose handwriting is converted to reflowable text (Kobo advanced notebooks).
+The only `"Text Document"` sample, notebook E, can be exported only as DOCX, TXT and HTML, and the exports contain only the converted text.
+Its `page.bdom` has `TextBox` groups and recognizer results (`word`, `char`, ...) instead of a free-hand layout, and its `ink.bink` uses a second point format (see below).
+The rest of this document is about `"Raw Content"` pages.
+
+The samples contain the backgrounds `"None"` (66 pages) and `"Grid2"` (27 pages).
+No export format of the Kobo draws the background: an empty `Grid2` page of notebook B is pure white in the PDF (**verified**), and the user reports the same for the PNG and JPEG exports.
+The `page.bdom` of a `Grid2` page has the same guides as a page without background (`horizontalLineSet` with `dy = 4.064` mm, used by the text recognizer).
+Hence the file stores only the name of the template, and its geometry must be measured on the device (**hypothesis**).
 `rel.json` lists page versions and reference counts of shared objects such as `rectangle/1`, which is referenced by `page.bdom` but not stored in the archive.
 
 ## BDOM: binary XML
@@ -161,9 +169,8 @@ point data laid out as described by the first format (16 bytes per point)
 Of the 816 uncompressed records with at least 6 points, 806 have time steps that vary by more than 20 ms within the stroke, and 4 have all times equal to 0.
 Hence the writer probably compresses only regularly sampled strokes, and the `u16` of compressed records could be the sampling interval in µs (**hypothesis**).
 
-**Second format** (`flags = 1`, only in notebook E): not decoded.
-The first such record holds float32 values that look like a center, radii and angles, followed by a stroke range.
-It is probably a recognized shape (**hypothesis**).
+**Second format** (`flags = 1`, only in the `"Text Document"` sample notebook E): not decoded.
+The first such record holds float32 values followed by a stroke range; it is probably related to the converted text (**hypothesis**).
 
 ### Timestamps
 
@@ -258,8 +265,8 @@ The unit of `-myscript-pen-width` and the exact width model are unknown.
 
 ## Open questions
 
-1. Records of the second point format (notebook E); a PDF export of notebook E would show what they draw.
-2. Background `Grid2`: line spacing and color, which the PDF export does not show.
+1. `"Text Document"` pages: records of the second point format and the converted text in `page.bdom`.
+2. Background `Grid2`: line spacing and color, which no export shows.
 3. Pressure: how the force bytes map to width for fountain pens.
 4. The meaning of the `u16` and of the constant 3145 in stroke records, and of the tag trailer.
 5. The order of overlapping transforms.

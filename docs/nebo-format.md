@@ -1,9 +1,14 @@
 # The .nebo notebook format (Kobo / MyScript iink)
 
-This document describes the `.nebo` files written by Kobo e-readers (sample: Kobo Libra Colour, firmware 4.42.23296, iink 2.0.6).
+This document describes the `.nebo` files written by Kobo e-readers.
 The format belongs to the MyScript iink SDK and is undocumented.
-Everything below comes from reverse engineering one sample, `tests/fixtures/test_kobo.nebo`, with its PDF export.
-Each statement is marked as **verified** (checked against the sample or the PDF) or **hypothesis** (consistent with the sample but not tested).
+Everything below comes from reverse engineering, and `journal.md` records how each point was found.
+Each statement is marked as **verified** (checked against samples or PDF exports) or **hypothesis** (consistent with the samples but not tested).
+
+Samples: 26 notebooks from a Kobo Libra Colour (device id `monza`, 300 dpi, firmware 4.42.23296 and 4.45.23646, iink 2.0.6), with 93 pages in total.
+Five of them come with the PDF export of the Kobo: `test_kobo`, notebook A, notebook B, notebook C and notebook D.
+Only `tests/fixtures/test_kobo.nebo` is in the repository, because the others are private notes.
+The reader decodes 25 of the 26 notebooks; notebook E contains records of a second point format that are not decoded yet.
 
 All integers are little-endian.
 `str` means a `u32` byte length followed by UTF-8 bytes, without terminator.
@@ -19,7 +24,7 @@ index.bdom           page order (binary XML)
 pages/<id>/meta.json page metadata
 pages/<id>/page.bdom page structure (binary XML)
 pages/<id>/ink.bink  strokes and their attributes
-pages/<id>/style.css default styles (only on pages with content)
+pages/<id>/style.css default styles (only on some pages)
 ```
 
 Page ids are 8 lowercase letters.
@@ -29,12 +34,14 @@ The page order is the order of the `<page id="...">` elements in `index.bdom`, n
 
 `meta.json` holds `iink-user-metadata.kobo.geometry` (screen size in pixels, 1264 x 1680) and `dpi` (300 x 300).
 The page size in mm is geometry / dpi * 25.4, here 107.019 mm x 142.240 mm (**verified**: it matches the layout in `page.bdom` and the PDF export).
-`pages/<id>/meta.json` holds creation and modification dates and `kobo.backgroundType` (`"None"` in the sample).
+`pages/<id>/meta.json` holds creation and modification dates and `kobo.backgroundType`.
+The samples contain `"None"` (66 pages) and `"Grid2"` (27 pages).
+The PDF export does not draw the background: an empty `Grid2` page of notebook B is pure white in the PDF (**verified**), so the grid geometry is still unknown.
 `rel.json` lists page versions and reference counts of shared objects such as `rectangle/1`, which is referenced by `page.bdom` but not stored in the archive.
 
 ## BDOM: binary XML
 
-`index.bdom` and `page.bdom` use the same encoding (**verified**: the decoder consumes both files to the last byte).
+`index.bdom` and `page.bdom` use the same encoding (**verified**: the decoder consumes all files of all samples to the last byte).
 
 ```
 "BDOM" u8 0 u8 2
@@ -47,19 +54,22 @@ element:     u8 0x03
              children: (element | u8 0x01 str text)*  terminated by u8 0xFF
 ```
 
-Attribute value types seen in the sample:
+Attribute value types seen in the samples:
 
 | type | value |
 |------|-------|
 | 0x01 | str |
 | 0x02 | str (purpose of the distinction unknown) |
+| 0x03 | no payload |
 | 0x04 | int64 |
 | 0x05 | float64 |
+| 0x06 | uint8 |
 | 0x07 | int32 |
+| 0x08 | uint32 |
 | 0x0A | float32 |
 
 The `k` of a namespace declaration is 0 in all samples, so its meaning is unknown.
-Other value types probably exist (for example booleans) but do not occur in the sample.
+The signedness of types 0x06, 0x07 and 0x08 is a guess from the values seen.
 
 ### Content of page.bdom
 
@@ -84,107 +94,155 @@ The relevant parts of the decoded tree are:
 ```
 
 The layout spans three page widths and three page heights, centered on the page (**verified**).
-The `tag` attributes refer to tag ids in `ink.bink`; `<strokes tag="63">` is the tag `LAYOUT_STROKES`, which lists the strokes shown in the layout (**verified**).
+The `tag` attributes refer to tag ids in `ink.bink`; `<strokes tag="63">` is the tag `LAYOUT_STROKES` (**verified**).
 
 ## ink.bink
 
-### Header
+### Header and point formats
 
 ```
-"BINK" u8 0 u32 5 u8 0 u32 1
-u32 channel count
-channel:  str name, u8 bits, u8 type, u8 1, u8 0, u32 unit count, str unit*
-u32 layout size (= 4 + 16 * count), u32 count
-layout:   u32 offset, u32 block, u32 stride, u8 bits, u8 type, u8 1, u8 0
-u32 resolution x (1000), u32 resolution y (1000)
-u32 3, u8 0
+"BINK" u8 0 u32 5 u8 0
+u32 format count (1 or 2)
+format:   u32 channel count
+          channel*:  str name, u8 bits, u8 type, u8 1, u8 0, u32 unit count, str unit*
+          u32 layout size (= 4 + 16 * count), u32 count
+          layout*:   u32 offset, u32 block, u32 stride, u8 bits, u8 type, u8 1, u8 0
+          u32 p1, u32 p2, u32 p3
+          u8 0
 u32 stroke count
 ```
 
-The channels are `X` (float32, mm), `Y` (float32, mm), `F` (float32, no unit) and `T` (int32, ms).
 Type 4 is float32 and type 2 is int32.
-The layout describes uncompressed stroke records: value `i` of a channel starts at byte `block * n + i * stride + offset` of the record data, where `n` is the number of points (**verified** on the one uncompressed record).
-With the values in the sample this gives `X Y X Y ...` interleaved, then all `F`, then all `T`.
-The constant 3 might be the number of channels kept in compressed records (X, Y, F) (**hypothesis**).
+The first format always has the channels `X` (float32, mm), `Y` (float32, mm), `F` (float32, no unit) and `T` (int32, ms), with `(p1, p2, p3) = (1000, 1000, 3)`.
+The second format, present on 9 pages of 5 notebooks, has only `X` and `Y`, with `(p1, p2, p3) = (1000, 0, 0xFFFFFFFF)`.
+`p1` and `p2` are the resolutions used by compressed records of the first format (**verified** for the first format).
+
+The layout describes uncompressed records: value `i` of a channel starts at byte `block * n + i * stride + offset` of the record data, where `n` is the number of points (**verified**).
+For the first format this gives `X Y X Y ...` interleaved, then all `F`, then all `T`.
 
 ### Stroke records
 
-Each record starts with `u32 flags` and `u64 timestamp`.
-Bit 31 of the flags selects the encoding (**verified**: with this rule the 16 records of the sample are consumed exactly).
+Each record starts with `u32 flags`.
+Across all samples there are 11240 compressed, 3582 uncompressed and 5224 erased records.
 
-**Compressed** (`flags = 0x80000000`, 15 of 16 strokes in the sample):
+**Erased** (`flags = 0xFFFFFFFF`): no further data (**verified**).
+The record keeps its index, so tag ranges after it stay valid.
+
+**Compressed** (`flags = 0x80000000`):
 
 ```
+u64 timestamp
 f32 x0, f32 y0           first point, mm
-u16 unknown              3894 to 4931 in the sample
+u16 unknown              2063 to 17500 in the samples
 u32 unknown              3145 in every record
-u32 n                    number of points
+u32 n                    number of points (6 to 946 in the samples)
 i16 dx[n], i16 dy[n]     dx[0] = dy[0] = 0
 u8  f[n]                 force
 ```
 
-Point `i` is `x0 + 2 * (dx[0] + ... + dx[i]) / resolution_x` mm, and the same for `y`.
+Point `i` is `x0 + 2 * (dx[0] + ... + dx[i]) / p1` mm, and the same for `y` with `p2`.
 The factor 2 is not stored in the file.
-It was fitted against the PDF export (`validation/compare_with_pdf.py`): the fit gives 2.0021, and after the fit the median distance from the points to the inked pixels is 0 px for all 16 strokes (**verified**).
+It was fitted against the PDF export of `test_kobo` (`validation/compare_with_pdf.py`): the fit gives 2.0021, and after the fit the median distance from the points to the inked pixels is 0 px for all 16 strokes (**verified**).
 The deltas are rounded multiples of 42.33 units, that is of 84.67 µm = 1/300 inch, the screen pixel pitch.
 
 The force bytes are 0 for felt pens and highlighters.
-For fountain pens and calligraphic nibs they start at 61 and then stay between 77 and 81.
+For fountain pens and calligraphic nibs in `test_kobo` they start at 61 and then stay between 77 and 81.
 How these bytes map to a pressure value is unknown.
-Compressed records store no per-point time; the unknown `u16` could be the sampling interval in µs (about 4 ms, that is 250 Hz) (**hypothesis**).
 
-**Uncompressed** (`flags = 0`, one 2-point record in the sample, a pen tap):
+**Uncompressed** (`flags = 0`):
 
 ```
+u64 timestamp
 u32 unknown (3145), u32 n
-point data laid out as described by the header layout (16 bytes per point)
+point data laid out as described by the first format (16 bytes per point)
 ```
 
-In the sample its `T` values are 0 and 19 ms.
-When the writer chooses this encoding is unknown; maybe for very short strokes (**hypothesis**).
+75% of the uncompressed records have 2 points (pen taps), but some have up to 717 points.
+Of the 816 uncompressed records with at least 6 points, 806 have time steps that vary by more than 20 ms within the stroke, and 4 have all times equal to 0.
+Hence the writer probably compresses only regularly sampled strokes, and the `u16` of compressed records could be the sampling interval in µs (**hypothesis**).
+
+**Second format** (`flags = 1`, only in notebook E): not decoded.
+The first such record holds float32 values that look like a center, radii and angles, followed by a stroke range.
+It is probably a recognized shape (**hypothesis**).
 
 ### Timestamps
 
 The `u64` timestamps increase with the stroke order.
-They span 104.19 s in the sample, while the page metadata reports 129.9 s between creation and last modification.
+In `test_kobo` they span 104.19 s, while the page metadata reports 129.9 s between creation and last modification.
 They are therefore consistent with microseconds and not with milliseconds or nanoseconds (**hypothesis**); the origin is unknown.
+
+### Transforms
+
+After the strokes comes a list of affine transforms, terminated by a `u32 0`:
+
+```
+(u32 range count > 0, range*, f64 a, b, c, d, e, f)*  u32 0
+```
+
+A transform moves the strokes of its ranges, as `x' = a x + b y + c`, `y' = d x + e y + f`.
+It appears when a selection is moved: 20 of the 21 transforms in the samples are pure translations, and the remaining one has `a = e = 1.0000001`.
+In notebook A and notebook D, every point of the moved strokes lies on ink in the PDF after the transform is applied (**verified**, `validation/check_pages.py`).
+At the original position the share of points on ink drops to 0.000 in notebook A page 2 and to 0.126 in notebook D page 2.
+All transform ranges cover whole strokes.
+The order of application when several transforms cover the same stroke is unknown; the reader applies them in file order.
 
 ### Tags
 
-After the strokes:
-
 ```
-u32 0, u32 tag count, u8 0
-tag:  str name
-      u32 range count, range*      range = cursor from, cursor to
-      str payload
-      u32 kind, u32 id, u32 extra
-cursor: u8 kind (3 = from, 5 = to), u8 (0 or 0xFF), u16 point index, u32 stroke index
-trailer (not decoded): 44 bytes in the sample, 27 bytes on the empty page
+u32 tag count, u8 0 (only if the count is not 0)
+tag:     str name
+         u32 range count, range*
+         str payload
+         u32 kind, u32 id, u32 extra
+range:   cursor from, cursor to
+cursor:  u8 kind, u8 fraction, u16 point, u32 stroke
+trailer: not decoded; it always ends with fe 00 00 08 followed by 11 zero bytes
 ```
 
-A range covers stroke `from.stroke` to stroke `to.stroke`; the point index of `to` is the last point of the stroke in all samples (**verified**).
-Partial ranges probably appear after erasing (**hypothesis**).
-The trailer starts with a `u32` that might be the next free tag id (66, while the largest id is 63) (**hypothesis**).
+A range covers the strokes from `from.stroke` to `to.stroke`.
+The cursor kind tells where the range starts or ends on its stroke:
 
-Tags found in the sample:
+| kind | meaning |
+|------|---------|
+| 3 | start of the stroke |
+| 5 | end of the stroke (fraction 0xFF, point = last point) |
+| 7 | start inside the stroke |
+| 1 | end inside the stroke |
 
-| name | payload | meaning |
-|------|---------|---------|
-| `.STYLE` | inline CSS | pen style of the covered strokes (**verified**: colors match the PDF) |
-| `LAYOUT_STROKES` | empty | strokes shown in the page layout |
-| `INPUT`, `NON_TEXT_STROKES` | empty | input of the handwriting recognizer |
-| `DIAGRAM` | JSON (`"DWShape": "freedraw"`, ...) | diagram recognizer data |
-| `active-pen-input` | empty | all strokes |
+For kinds 1 and 7 the position is `point + fraction / 256` (**hypothesis**: the divisor could be 255; the reader interpolates linearly between points).
 
-A `.STYLE` payload looks like
+Tags found in the samples, with their `kind` field:
+
+| name | kind | payload | meaning |
+|------|------|---------|---------|
+| `.STYLE` | 12 | inline CSS | style of the covered strokes |
+| `LAYOUT_STROKES` | 11 | empty | visible parts of the strokes |
+| `active-pen-input` | 12 | empty | all strokes |
+| `INPUT` | 100, 101, 103, 105 | empty | input of a recognizer |
+| `TEXT_STROKES`, `NON_TEXT_STROKES`, `TEXT_LINE`, `TEXT_BLOCK`, `FROZEN_STROKES` | 103 | | text recognizer |
+| `CHAR`, `WORD`, `TEXT` | 100 | | recognized text |
+| `DIAGRAM`, `DIAGRAM_ERASURE_SURVIVORS`, `DIAGRAM_RECO_PENDING`, `DIAGRAM_SESSION_PENDING`, `SET_AS_SHAPE` | 0 | JSON or empty | diagram recognizer |
+| `SHAPE`, `PRIMITIVE` | 101 | | recognized shapes |
+
+`LAYOUT_STROKES` decides what is drawn.
+Partial erasing leaves gaps between its ranges inside a stroke, while erasing a whole stroke turns its record into an erased record.
+In the five PDF exports, every point of the visible parts computed this way lies within 3 px of ink, on all 27 pages with strokes (**verified**, `validation/check_pages.py`).
+An overlay of a partially erased stroke of notebook B page 7 shows that the excluded part is absent from the PDF (**verified** by eye).
+
+### Styles
+
+A stroke can be covered by several `.STYLE` tags, whose declarations add up in file order.
+With this rule every one of the 14822 strokes in the decoded samples has a pen declaration, while keeping only the last tag leaves one on 434 strokes (**verified**).
+A pen style looks like
 
 ```
 "-myscript-pen-brush: FountainPen; -myscript-pen-width: 10; color: #fbbc0566;"
 ```
 
+and the text recognizer adds declarations such as `line-height: 1.500000` and `font-size: 4.960938`.
 The brushes seen are `FeltPen`, `FountainPen`, `CalligraphicQuill` and `CalligraphicBrush`.
 Highlighters are fountain pens of width 10 with a color alpha of 0x66 (**verified**: the PDF colors equal the CSS color blended with white at alpha 0x66/0xFF).
+A stroke without a pen declaration would presumably use the `.smartpen` rule of `style.css` (`color: #000000ff; -myscript-pen-width: 0.625`), but no such stroke occurs in the samples (**hypothesis**).
 
 ## Coordinates
 
@@ -193,16 +251,16 @@ Stroke coordinates are in mm from the top-left corner of the page, with `y` poin
 ## Rendered widths
 
 The ratio between the width measured in the PDF and `-myscript-pen-width` depends on the brush.
-The measured values are written to `validation/results.csv`.
-In the sample the ratio is close to 0.8 for felt pens, 0.15 for fountain pens with force values, 0.12 for the quill, 0.5 for the calligraphic brush and between 0.53 and 0.61 for highlighters.
+The measured values for `test_kobo` are written to `validation/results.csv`.
+The ratio is close to 0.8 for felt pens, 0.15 for fountain pens with force values, 0.12 for the quill, 0.5 for the calligraphic brush and between 0.53 and 0.61 for highlighters.
 These are averages over the stroke, so they hide the variation along calligraphic strokes.
 The unit of `-myscript-pen-width` and the exact width model are unknown.
 
-## Open questions and samples that would answer them
+## Open questions
 
-1. Eraser: a page with three strokes, the middle one erased whole and another one erased in the middle. This shows whether erasing deletes records, splits strokes or edits tag ranges.
-2. Pressure: fountain pen strokes drawn with clearly increasing pressure, to map the force bytes and the width.
-3. Backgrounds: pages with lined, grid and dotted templates (`backgroundType`).
-4. Long notebooks and long strokes, to see when uncompressed records are used.
-5. Text conversion, shapes and recognized diagrams, if they are meant to survive the conversion.
-6. The same notebook from the Nebo app or from another Kobo model (different `dpi` and `geometry`).
+1. Records of the second point format (notebook E); a PDF export of notebook E would show what they draw.
+2. Background `Grid2`: line spacing and color, which the PDF export does not show.
+3. Pressure: how the force bytes map to width for fountain pens.
+4. The meaning of the `u16` and of the constant 3145 in stroke records, and of the tag trailer.
+5. The order of overlapping transforms.
+6. Notebooks from the Nebo app or from other Kobo models (different `dpi` and `geometry`).

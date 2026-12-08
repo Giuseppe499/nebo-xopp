@@ -195,6 +195,17 @@ def test_sample_layout_is_three_pages_wide(sample):
     assert (layout["y"], layout["height"]) == pytest.approx((-height, 3 * height), rel=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [("Grid2", 'style="graph" config="r1=9.6"'), ("None", 'style="plain"'), (None, 'style="plain"')],
+)
+def test_background_template(sample, template, expected):
+    page = sample.pages[0]
+    meta = {"iink-user-metadata": {"kobo": {"backgroundType": template}}} if template else {}
+    # 40 device px at 300 dpi = 9.6 pt.
+    assert expected in nebo2xopp.background_xml(nebo.Page(page.id, meta, page.dom, page.ink), 300)
+
+
 def test_convert_to_xopp(sample, tmp_path):
     out = tmp_path / "out.xopp"
     out.write_bytes(gzip.compress(nebo2xopp.notebook_to_xopp(sample).encode()))

@@ -3,6 +3,7 @@
 Usage: python nebo2xopp.py input.nebo output.xopp
 
 Only the visible parts of strokes are drawn, with moved selections applied.
+The Kobo grid template becomes a Xournal++ graph background.
 Strokes keep their color and get a constant width; pressure and
 calligraphic nibs are not handled (see docs/nebo-format.md).
 """
@@ -13,7 +14,7 @@ import gzip
 import sys
 from xml.sax.saxutils import quoteattr
 
-from nebo import Notebook, Stroke, read_nebo
+from nebo import Notebook, Page, Stroke, read_nebo
 
 PT_PER_MM = 72 / 25.4
 
@@ -31,6 +32,21 @@ WIDTH_FACTOR = {
     "CalligraphicBrush": 0.5,
     "CalligraphicQuill": 0.12,
 }
+
+# Pitch of the Kobo "Grid2" template in device pixels. The file stores only
+# the template name, and no Kobo export draws it, so the pitch was measured
+# on photos of the screen (see docs/nebo-format.md).
+GRID2_PITCH_PX = 40
+
+
+def background_xml(page: Page, dpi: float) -> str:
+    """Xournal++ background for the Kobo page template; unknown templates become plain."""
+    template = page.meta.get("iink-user-metadata", {}).get("kobo", {}).get("backgroundType")
+    if template == "Grid2":
+        # Xournal++ reads the graph spacing in pt from the "r1" key.
+        pitch_pt = GRID2_PITCH_PX / dpi * 72
+        return f'<background type="solid" color="#ffffffff" style="graph" config="r1={pitch_pt:g}"/>'
+    return '<background type="solid" color="#ffffffff" style="plain"/>'
 
 
 def stroke_xml(stroke: Stroke, style: dict[str, str]) -> str:
@@ -54,10 +70,11 @@ def stroke_xml(stroke: Stroke, style: dict[str, str]) -> str:
 
 def notebook_to_xopp(nb: Notebook) -> str:
     width_mm, height_mm = nb.page_size_mm()
+    dpi = nb.meta["iink-user-metadata"]["kobo"]["dpi"]["x"]
     out = ['<?xml version="1.0" standalone="no"?>', '<xournal creator="nebo2xopp" fileversion="4">']
     for page in nb.pages:
         out.append(f'<page width="{width_mm * PT_PER_MM:.3f}" height="{height_mm * PT_PER_MM:.3f}">')
-        out.append('<background type="solid" color="#ffffffff" style="plain"/>')
+        out.append(background_xml(page, dpi))
         out.append("<layer>")
         styles = page.ink.stroke_styles()
         for i, piece in page.ink.visible_strokes():

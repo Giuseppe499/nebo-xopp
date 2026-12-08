@@ -28,21 +28,37 @@ def bink_header() -> bytes:
     return out + struct.pack("<IIIB", 1000, 1000, 3, 0)
 
 
-def bink_tags(tags: list[tuple[str, int, int, str]]) -> bytes:
-    out = struct.pack("<IIB", 0, len(tags), 0)
-    for tag_id, (name, first, last, payload) in enumerate(tags):
-        out += s(name) + struct.pack("<I", 1)
-        out += struct.pack("<BBHI", 3, 0, 0, first) + struct.pack("<BBHI", 5, 0xFF, 0, last)
+START, END = (3, 0, 0), (5, 0xFF, 0)
+
+
+def cursor(c: tuple[int, int, int], stroke: int) -> bytes:
+    return struct.pack("<BBHI", *c, stroke)
+
+
+def bink_tail(tags=(), transforms=()) -> bytes:
+    """Transforms, then tags. A range is ((kind, fraction, point), stroke, (kind, fraction, point), stroke)."""
+    out = b""
+    for ranges, matrix in transforms:
+        out += struct.pack("<I", len(ranges)) + b"".join(cursor(a, i) + cursor(b, j) for a, i, b, j in ranges)
+        out += struct.pack("<6d", *matrix)
+    out += struct.pack("<II", 0, len(tags)) + (b"\x00" if tags else b"")
+    for tag_id, (name, ranges, payload) in enumerate(tags):
+        out += s(name) + struct.pack("<I", len(ranges))
+        out += b"".join(cursor(a, i) + cursor(b, j) for a, i, b, j in ranges)
         out += s(payload) + struct.pack("<III", 0x0C, tag_id, 0)
     return out
 
 
+def compressed(x0: float, y0: float, dx: list[int], dy: list[int], force: list[int] | None = None) -> bytes:
+    n = len(dx)
+    out = struct.pack("<IQffHII", 0x80000000, 123, x0, y0, 4000, 3145, n)
+    return out + struct.pack(f"<{n}h", *dx) + struct.pack(f"<{n}h", *dy) + bytes(force or [0] * n)
+
+
 def test_synthetic_compressed_stroke():
-    dx, dy, force = [0, 500, -250], [0, 0, 1000], [0, 7, 9]
-    stroke = struct.pack("<IQffHII", 0x80000000, 123, 10.0, 20.0, 4000, 3145, 3)
-    stroke += struct.pack("<3h", *dx) + struct.pack("<3h", *dy) + bytes(force)
-    data = bink_header() + struct.pack("<I", 1) + stroke + bink_tags([(".STYLE", 0, 0, '"color: #112233;"')])
-    ink = nebo.read_bink(data)
+    stroke = compressed(10.0, 20.0, [0, 500, -250], [0, 0, 1000], [0, 7, 9])
+    tags = [(".STYLE", [(START, 0, END, 0)], '"color: #112233;"')]
+    ink = nebo.read_bink(bink_header() + struct.pack("<I", 1) + stroke + bink_tail(tags))
     (st,) = ink.strokes
     assert st.compressed and st.timestamp == 123
     # Deltas are cumulative, in units of DELTA_SCALE / 1000 mm.
@@ -56,10 +72,46 @@ def test_synthetic_uncompressed_stroke():
     x, y, f, t = [1.0, 2.0], [3.0, 4.0], [0.25, 0.5], [0, 19]
     body = struct.pack("<4f", x[0], y[0], x[1], y[1]) + struct.pack("<2f", *f) + struct.pack("<2i", *t)
     stroke = struct.pack("<IQII", 0, 7, 3145, 2) + body
-    ink = nebo.read_bink(bink_header() + struct.pack("<I", 1) + stroke + bink_tags([]))
+    ink = nebo.read_bink(bink_header() + struct.pack("<I", 1) + stroke + bink_tail())
     (st,) = ink.strokes
     assert not st.compressed
     assert (st.x, st.y, st.force, st.time_ms) == (x, y, f, t)
+
+
+def test_deleted_stroke_keeps_index():
+    strokes = struct.pack("<I", 0xFFFFFFFF) + compressed(1.0, 2.0, [0, 500], [0, 0])
+    tags = [("LAYOUT_STROKES", [(START, 1, END, 1)], "")]
+    ink = nebo.read_bink(bink_header() + struct.pack("<I", 2) + strokes + bink_tail(tags))
+    assert ink.strokes[0] is None
+    assert [i for i, _ in ink.visible_strokes()] == [1]
+
+
+def test_partial_layout_range_clips_stroke():
+    # Points at x = 0, 1, 2, 3, 4 mm; the visible parts are [0, 1.5] and [2.75, 4].
+    stroke = compressed(0.0, 0.0, [0, 500, 500, 500, 500], [0] * 5)
+    ranges = [(START, 0, (1, 128, 1), 0), ((7, 192, 2), 0, END, 0)]
+    ink = nebo.read_bink(bink_header() + struct.pack("<I", 1) + stroke + bink_tail([("LAYOUT_STROKES", ranges, "")]))
+    pieces = [p.x for _, p in ink.visible_strokes()]
+    assert pieces == [pytest.approx([0.0, 1.0, 1.5]), pytest.approx([2.75, 3.0, 4.0])]
+
+
+def test_transform_moves_whole_stroke():
+    stroke = compressed(1.0, 2.0, [0, 500], [0, 0])
+    transforms = [([(START, 0, END, 0)], (1.0, 0.0, -0.5, 0.0, 1.0, 10.0))]
+    ink = nebo.read_bink(bink_header() + struct.pack("<I", 1) + stroke + bink_tail(transforms=transforms))
+    assert len(ink.transforms) == 1
+    ((_, piece),) = ink.visible_strokes()
+    assert piece.x == pytest.approx([0.5, 1.5]) and piece.y == pytest.approx([12.0, 12.0])
+
+
+def test_styles_merge_in_tag_order():
+    stroke = compressed(1.0, 2.0, [0, 500], [0, 0])
+    tags = [
+        (".STYLE", [(START, 0, END, 0)], '"color: #ff0000; -myscript-pen-width: 2;"'),
+        (".STYLE", [(START, 0, END, 0)], '"font-size: 4.96"'),
+    ]
+    ink = nebo.read_bink(bink_header() + struct.pack("<I", 1) + stroke + bink_tail(tags))
+    assert ink.stroke_styles() == {0: {"color": "#ff0000", "-myscript-pen-width": "2", "font-size": "4.96"}}
 
 
 def test_synthetic_bdom():
@@ -90,7 +142,7 @@ def test_sample_pages(sample):
 
 def test_sample_strokes(sample):
     ink = sample.pages[0].ink
-    assert [c.name for c in ink.channels] == ["X", "Y", "F", "T"]
+    assert [c.name for c in ink.formats[0].channels] == ["X", "Y", "F", "T"]
     assert [len(st.x) for st in ink.strokes] == [73, 68, 2, 107, 124, 95, 124, 118, 121, 162, 194, 147, 107, 85, 81, 61]
     assert [st.compressed for st in ink.strokes].count(False) == 1
     assert ink.strokes[2].time_ms == [0, 19]

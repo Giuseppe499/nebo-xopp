@@ -2,8 +2,9 @@
 
 Usage: python nebo2xopp.py input.nebo output.xopp
 
-Strokes keep their color and get a constant width. Pressure, calligraphic
-nibs and erasures are not handled (see docs/nebo-format.md).
+Only the visible parts of strokes are drawn, with moved selections applied.
+Strokes keep their color and get a constant width; pressure and
+calligraphic nibs are not handled (see docs/nebo-format.md).
 """
 
 from __future__ import annotations
@@ -15,6 +16,10 @@ from xml.sax.saxutils import quoteattr
 from nebo import Notebook, Stroke, read_nebo
 
 PT_PER_MM = 72 / 25.4
+
+# Pen style of strokes without a `.STYLE` pen declaration: the `.smartpen`
+# rule of the style.css shipped with every page that has content.
+DEFAULT_STYLE = {"-myscript-pen-brush": "FeltPen", "-myscript-pen-width": "0.625", "color": "#000000"}
 
 # Rendered width / -myscript-pen-width, measured on the Kobo PDF export by
 # validation/compare_with_pdf.py. Fountain pens depend on whether the
@@ -55,8 +60,8 @@ def notebook_to_xopp(nb: Notebook) -> str:
         out.append('<background type="solid" color="#ffffffff" style="plain"/>')
         out.append("<layer>")
         styles = page.ink.stroke_styles()
-        for i, stroke in enumerate(page.ink.strokes):
-            out.append(stroke_xml(stroke, styles.get(i, {})))
+        for i, piece in page.ink.visible_strokes():
+            out.append(stroke_xml(piece, {**DEFAULT_STYLE, **styles.get(i, {})}))
         out.append("</layer>")
         out.append("</page>")
     out.append("</xournal>")

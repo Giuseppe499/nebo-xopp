@@ -11,7 +11,7 @@ import json
 import re
 import struct
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from typing import Any
 DELTA_SCALE = 2.0
 
 COMPRESSED_FLAG = 0x80000000
+DELETED_FLAG = 0xFFFFFFFF
 
 
 class Reader:
@@ -93,12 +94,25 @@ class Stroke:
 
 @dataclass
 class Cursor:
-    """A position in the ink: point `point` of stroke `stroke`."""
+    """A position along stroke `stroke`.
+
+    Kinds seen: 3 (start of the stroke), 5 (end of the stroke), 7 (start
+    inside the stroke), 1 (end inside the stroke). For 1 and 7 the position
+    is point + fraction / 256 (hypothesis: the divisor could be 255).
+    """
 
     kind: int
     fraction: int
     point: int
     stroke: int
+
+    def position(self, n_points: int) -> float:
+        """Position as a fractional point index in [0, n_points - 1]."""
+        if self.kind == 3:
+            return 0.0
+        if self.kind == 5:
+            return float(n_points - 1)
+        return min(self.point + self.fraction / 256, n_points - 1)
 
 
 @dataclass
@@ -117,30 +131,107 @@ class Tag:
 
 
 @dataclass
+class PointFormat:
+    """Channels of one kind of record. Kobo files have one or two formats."""
+
+    channels: list[Channel]
+    layout: list[ChannelLayout]
+    params: tuple[int, int, int]  # (1000, 1000, 3) for X Y F T ink; meaning only partly known
+
+
+@dataclass
+class Transform:
+    """Affine map (a, b, c, d, e, f) applied to stroke ranges, e.g. after moving a selection.
+
+    Hypothesis: x' = a x + b y + c, y' = d x + e y + f (only translations seen so far).
+    """
+
+    ranges: list[tuple[Cursor, Cursor]]
+    matrix: tuple[float, ...]
+
+
+@dataclass
 class Ink:
     """Content of an ink.bink file."""
 
     version: tuple[int, ...]
-    channels: list[Channel]
-    layout: list[ChannelLayout]
-    resolution: tuple[int, int]
-    unknown_header: tuple[int, int]
-    strokes: list[Stroke]
-    unknown_before_tags: int
+    formats: list[PointFormat]
+    strokes: list[Stroke | None]  # None: erased stroke, kept so that tag ranges keep their indices
+    transforms: list[Transform]
     tags: list[Tag]
     trailer: bytes
+
+    def visible_strokes(self) -> list[tuple[int, Stroke]]:
+        """Pieces of strokes shown on the page, as (stroke index, piece).
+
+        `LAYOUT_STROKES` lists the visible parts; partial erasing leaves gaps
+        between its ranges. Transforms (moved selections) are applied after
+        clipping, in file order.
+        """
+        layout = self.tags_named("LAYOUT_STROKES")
+        if layout:
+            ranges = [rng for tag in layout for rng in tag.ranges]
+        else:
+            ranges = [(Cursor(3, 0, 0, i), Cursor(5, 0xFF, 0, i)) for i in range(len(self.strokes))]
+        moves: dict[int, list[tuple[float, ...]]] = {}
+        for tr in self.transforms:
+            for a, b in tr.ranges:
+                for i in range(a.stroke, b.stroke + 1):
+                    moves.setdefault(i, []).append(tr.matrix)
+        pieces = []
+        for a, b in ranges:
+            for i in range(a.stroke, b.stroke + 1):
+                stroke = self.strokes[i]
+                if stroke is None:
+                    continue
+                n = len(stroke.x)
+                start = a.position(n) if i == a.stroke else 0.0
+                end = b.position(n) if i == b.stroke else float(n - 1)
+                piece = _clip(stroke, start, end)
+                for m in moves.get(i, []):
+                    piece = _transform(piece, m)
+                pieces.append((i, piece))
+        return pieces
 
     def tags_named(self, name: str) -> list[Tag]:
         return [t for t in self.tags if t.name == name]
 
     def stroke_styles(self) -> dict[int, dict[str, str]]:
-        """Map stroke index to its parsed `.STYLE` declarations."""
-        styles = {}
+        """Map stroke index to its `.STYLE` declarations, merged in tag order.
+
+        A stroke can be covered by several tags: the pen style and, for
+        recognized text, line height and font size.
+        """
+        styles: dict[int, dict[str, str]] = {}
         for tag in self.tags_named(".STYLE"):
             css = parse_inline_css(tag.payload)
             for i in tag.stroke_indices():
-                styles[i] = css
+                styles.setdefault(i, {}).update(css)
         return styles
+
+
+def _interpolate(values: list[float], t: float) -> float:
+    k = min(int(t), len(values) - 2) if len(values) > 1 else 0
+    if len(values) == 1:
+        return values[0]
+    return values[k] + (t - k) * (values[k + 1] - values[k])
+
+
+def _clip(stroke: Stroke, start: float, end: float) -> Stroke:
+    """Part of the stroke between fractional point indices start and end."""
+    inner = range(int(start) + 1, int(end) + (0 if end == int(end) else 1))
+    idx = [start, *inner, end] if end > start else [start]
+    x = [_interpolate(stroke.x, t) for t in idx]
+    y = [_interpolate(stroke.y, t) for t in idx]
+    force = [_interpolate(stroke.force, t) for t in idx] if stroke.force else []
+    return replace(stroke, x=x, y=y, force=force, time_ms=None)
+
+
+def _transform(stroke: Stroke, m: tuple[float, ...]) -> Stroke:
+    a, b, c, d, e, f = m
+    x = [a * u + b * v + c for u, v in zip(stroke.x, stroke.y, strict=True)]
+    y = [d * u + e * v + f for u, v in zip(stroke.x, stroke.y, strict=True)]
+    return replace(stroke, x=x, y=y)
 
 
 def parse_inline_css(text: str) -> dict[str, str]:
@@ -175,12 +266,7 @@ def _read_uncompressed_points(
     return values
 
 
-def read_bink(data: bytes) -> Ink:
-    """Decode an ink.bink file."""
-    if data[:4] != b"BINK":
-        raise ValueError("not a BINK file")
-    r = Reader(data, 4)
-    version = r.unpack("BIBI")
+def _read_format(r: Reader) -> PointFormat:
     channels = []
     for _ in range(r.u32()):
         name = r.string()
@@ -191,13 +277,35 @@ def read_bink(data: bytes) -> Ink:
     layout = [ChannelLayout(*r.unpack("III"), r.unpack("BBBB")) for _ in range(r.u32())]
     if layout_size != 4 + 16 * len(layout):
         raise ValueError(f"unexpected channel layout size {layout_size}")
-    resolution = r.unpack("II")
-    unknown_header = (r.u32(), r.u8())
+    params = r.unpack("III")
+    if r.u8() != 0:
+        raise ValueError(f"unexpected byte after point format at {r.pos - 1:#x}")
+    return PointFormat(channels, layout, params)
 
-    names = [c.name for c in channels]
-    strokes = []
+
+def read_bink(data: bytes) -> Ink:
+    """Decode an ink.bink file."""
+    if data[:4] != b"BINK":
+        raise ValueError("not a BINK file")
+    r = Reader(data, 4)
+    version = r.unpack("BIB")
+    formats = [_read_format(r) for _ in range(r.u32())]
+    ink_format = formats[0]
+    names = [c.name for c in ink_format.channels]
+    if names[:2] != ["X", "Y"]:
+        raise ValueError(f"unexpected channels {names}")
+    resolution = ink_format.params[:2]
+
+    strokes: list[Stroke | None] = []
     for _ in range(r.u32()):
-        flags, timestamp = r.unpack("IQ")
+        start = r.pos
+        flags = r.u32()
+        if flags == DELETED_FLAG:
+            strokes.append(None)
+            continue
+        if flags not in (0, COMPRESSED_FLAG):
+            raise NotImplementedError(f"stroke record with flags {flags:#x} at {start:#x}")
+        timestamp = r.unpack("Q")[0]
         if flags & COMPRESSED_FLAG:
             x0, y0, unknown_u16 = r.unpack("ffH")
             unknown_u32, n = r.unpack("II")
@@ -218,23 +326,27 @@ def read_bink(data: bytes) -> Ink:
             )
         else:
             unknown_u32, n = r.unpack("II")
-            v = _read_uncompressed_points(r, n, channels, layout)
+            v = _read_uncompressed_points(r, n, ink_format.channels, ink_format.layout)
             strokes.append(
                 Stroke(
                     timestamp=timestamp,
                     compressed=False,
                     x=v["X"],
                     y=v["Y"],
-                    force=v["F"] if "F" in names else [],
-                    time_ms=v["T"] if "T" in names else None,
+                    force=v.get("F", []),
+                    time_ms=v.get("T"),
                     unknown_u16=None,
                     unknown_u32=unknown_u32,
                 )
             )
 
-    unknown_before_tags = r.u32()
+    transforms = []
+    while n_ranges := r.u32():
+        ranges = [(_read_cursor(r), _read_cursor(r)) for _ in range(n_ranges)]
+        transforms.append(Transform(ranges, r.unpack("6d")))
+
     n_tags = r.u32()
-    if r.u8() != 0:
+    if n_tags and r.u8() != 0:
         raise ValueError(f"unexpected byte before tags at {r.pos - 1:#x}")
     tags = []
     for _ in range(n_tags):
@@ -245,12 +357,9 @@ def read_bink(data: bytes) -> Ink:
         tags.append(Tag(name, ranges, payload, kind, tag_id, extra))
     return Ink(
         version=version,
-        channels=channels,
-        layout=layout,
-        resolution=resolution,
-        unknown_header=unknown_header,
+        formats=formats,
         strokes=strokes,
-        unknown_before_tags=unknown_before_tags,
+        transforms=transforms,
         tags=tags,
         trailer=data[r.pos :],
     )
@@ -287,9 +396,12 @@ class Element:
 
 
 _BDOM_VALUE = {
+    0x03: "",  # no payload
     0x04: "q",  # int64
     0x05: "d",  # float64
+    0x06: "B",  # uint8
     0x07: "i",  # int32
+    0x08: "I",  # uint32
     0x0A: "f",  # float32
 }
 
@@ -307,6 +419,8 @@ def read_bdom(data: bytes) -> Element:
     def value(type_code: int) -> Any:
         if type_code in (0x01, 0x02):
             return r.string()
+        if type_code == 0x03:
+            return None
         if type_code in _BDOM_VALUE:
             return r.unpack(_BDOM_VALUE[type_code])[0]
         raise ValueError(f"unknown BDOM value type {type_code:#x} at {r.pos - 1:#x}")

@@ -1,0 +1,22 @@
+[project]
+name = "nebo-xopp"
+version = "0.1.0"
+description = "Reader for Kobo/MyScript .nebo notebooks and prototype converter to Xournal++ .xopp"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

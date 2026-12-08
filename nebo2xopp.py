@@ -1,0 +1,73 @@
+"""Prototype converter from Kobo .nebo notebooks to Xournal++ .xopp files.
+
+Usage: python nebo2xopp.py input.nebo output.xopp
+
+Strokes keep their color and get a constant width. Pressure, calligraphic
+nibs and erasures are not handled (see docs/nebo-format.md).
+"""
+
+from __future__ import annotations
+
+import gzip
+import sys
+from xml.sax.saxutils import quoteattr
+
+from nebo import Notebook, Stroke, read_nebo
+
+PT_PER_MM = 72 / 25.4
+
+# Rendered width / -myscript-pen-width, measured on the Kobo PDF export by
+# validation/compare_with_pdf.py. Fountain pens depend on whether the
+# stroke has force values (highlighters have none).
+WIDTH_FACTOR = {
+    "FeltPen": 0.8,
+    "FountainPen": 0.15,
+    "FountainPen/no-force": 0.55,
+    "CalligraphicBrush": 0.5,
+    "CalligraphicQuill": 0.12,
+}
+
+
+def stroke_xml(stroke: Stroke, style: dict[str, str]) -> str:
+    color = style.get("color", "#000000").lstrip("#")
+    if len(color) == 6:
+        color += "ff"
+    brush = style.get("-myscript-pen-brush", "FeltPen")
+    if brush == "FountainPen" and not any(stroke.force):
+        brush = "FountainPen/no-force"
+    width_mm = float(style.get("-myscript-pen-width", "1")) * WIDTH_FACTOR.get(brush, 1.0)
+    tool = "highlighter" if color[6:] != "ff" else "pen"
+    x, y = stroke.x, stroke.y
+    if len(x) == 1:
+        x, y = x * 2, y * 2
+    coords = " ".join(f"{u * PT_PER_MM:.3f} {v * PT_PER_MM:.3f}" for u, v in zip(x, y, strict=True))
+    return (
+        f"<stroke tool={quoteattr(tool)} color={quoteattr('#' + color)} "
+        f'width="{width_mm * PT_PER_MM:.3f}">{coords}</stroke>'
+    )
+
+
+def notebook_to_xopp(nb: Notebook) -> str:
+    width_mm, height_mm = nb.page_size_mm()
+    out = ['<?xml version="1.0" standalone="no"?>', '<xournal creator="nebo2xopp" fileversion="4">']
+    for page in nb.pages:
+        out.append(f'<page width="{width_mm * PT_PER_MM:.3f}" height="{height_mm * PT_PER_MM:.3f}">')
+        out.append('<background type="solid" color="#ffffffff" style="plain"/>')
+        out.append("<layer>")
+        styles = page.ink.stroke_styles()
+        for i, stroke in enumerate(page.ink.strokes):
+            out.append(stroke_xml(stroke, styles.get(i, {})))
+        out.append("</layer>")
+        out.append("</page>")
+    out.append("</xournal>")
+    return "\n".join(out) + "\n"
+
+
+def main() -> None:
+    src, dst = sys.argv[1], sys.argv[2]
+    with gzip.open(dst, "wt", encoding="utf-8") as f:
+        f.write(notebook_to_xopp(read_nebo(src)))
+
+
+if __name__ == "__main__":
+    main()

@@ -87,8 +87,12 @@ def notebook_to_xopp(nb: Notebook) -> str:
 
 def main() -> None:
     src, dst = sys.argv[1], sys.argv[2]
+    try:
+        xml = notebook_to_xopp(read_nebo(src))
+    except NotImplementedError as e:
+        sys.exit(f"{src}: not supported: {e}")
     with gzip.open(dst, "wt", encoding="utf-8") as f:
-        f.write(notebook_to_xopp(read_nebo(src)))
+        f.write(xml)
 
 
 if __name__ == "__main__":

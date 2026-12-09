@@ -3,6 +3,8 @@ name = "nebo-xopp"
 version = "0.1.0"
 description = "Reader for Kobo/MyScript .nebo notebooks and prototype converter to Xournal++ .xopp"
 requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 dependencies = []
 
 [tool.ruff]

@@ -3,9 +3,24 @@
 Reader for Kobo/MyScript `.nebo` notebooks and a prototype converter to Xournal++ `.xopp`.
 The format is described in `docs/nebo-format.md`.
 
+> [!WARNING]
+> Most of the code and documentation was written by an LLM, with limited human review.
+> The format was reverse engineered from notebooks of a single Kobo Libra Colour (firmware 4.42 and 4.45), and `docs/nebo-format.md` marks which statements are verified.
+> The code is provided as-is, without warranty; forks, reviews and fixes are welcome.
+> This project is not affiliated with Kobo or MyScript.
+
+## Cloning
+
+Requires [git](https://git-scm.com/) and [uv](https://docs.astral.sh/uv/).
+
+```
+git clone https://github.com/Giuseppe499/nebo-xopp.git
+cd nebo-xopp
+```
+
 ## Running
 
-Requires [uv](https://docs.astral.sh/uv/). The reader uses only the Python standard library.
+The reader uses only the Python standard library.
 
 ```
 uv sync
@@ -25,6 +40,10 @@ uv run --with numpy --with scipy --with pillow --with pymupdf \
 ## Structure
 
 - `nebo.py`: decoder for the archive, the BDOM binary XML and `ink.bink`.
-- `nebo2xopp.py`: prototype converter (color and constant width only).
+- `nebo2xopp.py`: prototype converter (colors, constant widths and the grid background).
 - `tests/`: tests on synthetic records and on `tests/fixtures/test_kobo.nebo`, the sample attached to xournalpp issue #5730.
 - `validation/`: comparison with the Kobo PDF export.
+
+## License
+
+Licensed under the GNU Affero General Public License, version 3 or (at your option) any later version; see `LICENSE`.
